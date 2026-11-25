@@ -1,0 +1,154 @@
+# PROJECT.md: Farming Platform (working title: Agri-Connect 2)
+
+> Paste this file at the start of every AI coding session (or keep it in the repo root so tools like Claude Code and Cursor read it automatically). Update it whenever a decision changes. If code and this file disagree, ask me before choosing.
+
+## 1. Purpose
+A web platform for Nigerian farmers to trade goods, equipment and services, share knowledge, and build a visible reputation. It upgrades the earlier Agri-Connect capstone (a farming knowledge platform for smallholder farmers) by adding a marketplace, a community forum, admin verification, and reputation tiers.
+
+**Primary users:** smallholder farmers, many on mobile phones with limited data. Keep pages light and the UI simple.
+
+**"Done" for v1:** a verified farmer can register, get approved by an admin, post a listing, agree and complete a transaction with another user, leave a review, and post in the forum, with the profile and tier updating automatically.
+
+## 2. Roles
+| Role | Can do |
+|---|---|
+| Guest | Browse listings, read forum, view public profiles |
+| Farmer (Novice, Intermediate, Expert) | After admin approval: create listings, start transactions, review, post and comment |
+| Admin / Moderator | Approve or reject farmers, moderate content, resolve disputes, view analytics |
+
+**Decision:** Vendor is NOT a separate role. Any approved user can sell goods, equipment or services. The listing `category` determines what it is.
+
+## 3. Scope
+
+### v1 (must have)
+1. Auth, registration, profile
+2. Admin approval queue for farmers
+3. Marketplace: listings, search and filters
+4. Transaction flow with state machine
+5. Reviews tied to completed transactions
+6. Forum: Q&A threads, articles, comments, tags, upvotes
+7. Tiers and stats computed automatically
+
+### v2 (only after v1 works end to end)
+- Private 1:1 chat (Supabase Realtime)
+- Dispute resolution screens
+- Analytics dashboard
+- Notifications, image optimisation, payments
+
+**Out of scope entirely:** payment processing, delivery logistics, mobile app.
+
+## 4. Tech stack (fixed, do not change without asking)
+- **Backend:** Django + Django REST Framework
+- **Frontend:** React (Vite), React Router, axios
+- **Database:** Supabase-hosted Postgres, connected through Django's `DATABASES`
+- **Realtime chat (v2):** Supabase Realtime on a `messages` table
+- **Auth:** Django owns accounts (JWT via `djangorestframework-simplejwt`). Supabase does NOT own users.
+- **Chat auth bridge (v2):** Django issues a short-lived JWT signed with the Supabase JWT secret, containing the Django user id, so Supabase RLS can identify the user.
+
+## 5. Architecture rules
+1. Django is the single source of truth for users, business logic and permissions.
+2. All state changes (transactions, tiers, approvals) happen in Django services, never in the frontend.
+3. Business logic lives in `services.py` per app, not in views or serializers.
+4. Views stay thin: validate, call a service, return a response.
+5. Chat messages are the only data written directly from the browser to Supabase.
+6. Never add a dependency without asking first.
+
+## 6. Folder structure
+```
+repo/
+  PROJECT.md
+  BUILD_PLAN.md
+  backend/
+    manage.py
+    config/            # settings, urls
+    accounts/          # User, Profile, approval, tiers
+    marketplace/       # Listing, Transaction, Review
+    forum/             # Post, Comment, Tag, Vote
+    adminpanel/        # moderation and analytics endpoints
+  frontend/
+    src/
+      api/             # axios client and endpoint functions
+      components/
+      pages/
+      hooks/
+```
+
+## 7. Data model (summary)
+
+**User**: Django's custom user model, email-based login.
+
+**Profile** (one-to-one with User): `display_name`, `location` (state/LGA), `bio`, `phone`, `approval_status` (pending/approved/rejected), `tier` (novice/intermediate/expert), `can_sell` (bool), denormalized stats: `completed_transactions`, `avg_rating`, `articles_count`.
+
+**Listing**: `owner`, `title`, `description`, `category` (goods/equipment/service), `price`, `price_unit`, `location`, `image`, `status` (active/sold/hidden), timestamps.
+
+**Transaction**: `listing`, `buyer`, `seller`, `status` (agreed/completed/disputed/cancelled), `agreed_price`, `buyer_confirmed`, `seller_confirmed`, timestamps.
+
+**Review**: `transaction` (one per reviewer per transaction), `reviewer`, `reviewee`, `rating` (1 to 5), `comment`. Only allowed when the transaction is completed.
+
+**Post**: `author`, `post_type` (question/article), `title`, `body`, `tags` (many-to-many), `upvotes`, `is_hidden`, timestamps.
+
+**Comment**: `post`, `author`, `body`, `parent` (optional, for replies).
+
+**Tag**: `name` (unique, lowercase). **Vote**: `user`, `post`, unique together.
+
+**TierRule**: `tier`, `min_completed_transactions`, `min_avg_rating`, `min_articles`. Editable in Django admin so thresholds are configurable.
+
+**Message** (Supabase, v2): `id`, `sender_id`, `receiver_id`, `body`, `created_at`. Protected by RLS.
+
+## 8. Business rules
+
+### Transaction state machine
+```
+agreed -> completed   (both buyer and seller confirm)
+agreed -> cancelled   (either party)
+agreed -> disputed    (either party)
+disputed -> completed (admin only)
+disputed -> cancelled (admin only)
+```
+- Any other transition is rejected with a 400.
+- Buyer cannot be the seller.
+- Only approved users can start a transaction.
+- Entering `completed` triggers a stats update for both users.
+- Implement transitions in `marketplace/services.py` as one function per transition.
+
+### Tiers (public, configurable)
+| Tier | Completed transactions | Avg rating | Articles |
+|---|---|---|---|
+| Novice | default after approval | n/a | n/a |
+| Intermediate | 5 | 4.0 | 0 |
+| Expert | 20 | 4.3 | 3 |
+
+Tiers are recalculated whenever a transaction completes, a review is added, or an article is published. Tier gates: Novice may have 3 active listings; Intermediate 10; Expert unlimited. Expert posts get an "Expert" badge.
+
+### Approval
+New accounts start `pending`. Pending users can browse and read only. Admin approves or rejects with an optional reason.
+
+## 9. API conventions
+- REST under `/api/`, JSON only, plural nouns: `/api/listings/`, `/api/transactions/`, `/api/posts/`.
+- Pagination on every list endpoint (20 per page).
+- Permissions via DRF permission classes, never ad hoc checks in views.
+- Consistent error shape: `{"detail": "message"}`.
+- Actions on a resource use `POST /api/transactions/{id}/confirm/`, `/cancel/`, `/dispute/`.
+
+## 10. Coding conventions
+- Python: PEP 8, type hints on services, docstrings on public functions.
+- Models: `snake_case` fields, `TextChoices` for enums.
+- React: function components and hooks, one component per file, API calls only in `src/api/`.
+- Env vars only through `.env`; never commit secrets. `.env.example` lists the keys.
+- Every new endpoint gets at least one test for the happy path and one for a permission failure.
+
+## 11. Security checklist
+- `.env` and `db.sqlite3` in `.gitignore` from the first commit
+- CORS restricted to the frontend origin
+- Validate and limit image upload size and type
+- Rate-limit login and registration
+- Passwords handled only by Django's hashers
+- Supabase service key never in the frontend
+
+## 12. Rules for the AI assistant
+1. Work on ONE task at a time from BUILD_PLAN.md. Do not build ahead.
+2. Before writing code, restate the task and list the files you will change.
+3. Do not touch files outside the task without asking.
+4. Do not change the stack, rename models, or alter this spec silently.
+5. After each task, tell me how to test it manually.
+6. If something is ambiguous, ask instead of guessing.
