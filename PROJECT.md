@@ -85,11 +85,11 @@ repo/
 
 **Review**: `transaction` (one per reviewer per transaction), `reviewer`, `reviewee`, `rating` (1 to 5), `comment`. Only allowed when the transaction is completed.
 
-**Post**: `author`, `post_type` (question/article), `title`, `body`, `tags` (many-to-many), `upvotes`, `is_hidden`, timestamps.
+**Post**: `author` (nullable, SET_NULL), `post_type` (question/article), `title`, `body`, `tags` (many-to-many), `upvotes` (stored counter), `is_hidden`, timestamps.
 
-**Comment**: `post`, `author`, `body`, `parent` (optional, for replies).
+**Comment**: `post`, `author` (nullable, SET_NULL), `body`, `parent` (optional, for replies), `is_hidden` (default false), timestamps.
 
-**Tag**: `name` (unique, lowercase). **Vote**: `user`, `post`, unique together.
+**Tag**: `name` (unique, lowercase, normalized by `Tag.normalize_name`). **Vote**: `user`, `post`, unique together; deleted with its user or post (CASCADE).
 
 **TierRule**: `tier`, `min_completed_transactions`, `min_avg_rating`, `min_articles`. Editable in Django admin so thresholds are configurable.
 
@@ -122,6 +122,14 @@ Tiers are recalculated whenever a transaction completes, a review is added, or a
 
 ### Approval
 New accounts start `pending`. Pending users can browse and read only. Admin approves or rejects with an optional reason.
+
+### Forum rules
+- Deleting a user keeps their posts and comments (`author` becomes null; the UI shows "Deleted user"). Their votes are deleted.
+- `Post.upvotes` is a stored counter. The upvote toggle lives in `forum/services.py`, runs inside `transaction.atomic()`, creates or deletes the `Vote` row, and updates the counter with `F()` expressions, never read-modify-write.
+- Users cannot upvote their own posts (rejected with a 400).
+- Only approved users can post, comment and upvote; guests can only read.
+- Tag names are normalized with `Tag.normalize_name()` everywhere, including in the API, never with ad hoc `.lower()` calls.
+- Hidden posts and comments are excluded from public list endpoints.
 
 ## 9. API conventions
 - REST under `/api/`, JSON only, plural nouns: `/api/listings/`, `/api/transactions/`, `/api/posts/`.
