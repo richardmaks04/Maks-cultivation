@@ -127,9 +127,15 @@ New accounts start `pending`. Pending users can browse and read only. Admin appr
 - Deleting a user keeps their posts and comments (`author` becomes null; the UI shows "Deleted user"). Their votes are deleted.
 - `Post.upvotes` is a stored counter. The upvote toggle lives in `forum/services.py`, runs inside `transaction.atomic()`, creates or deletes the `Vote` row, and updates the counter with `F()` expressions, never read-modify-write.
 - Users cannot upvote their own posts (rejected with a 400).
-- Only approved users can post, comment and upvote; guests can only read.
+- Read endpoints (list and detail) are open to everyone, including guests and pending or rejected users. Write endpoints require an approved user: guests get 401, pending and rejected users get 403.
 - Tag names are normalized with `Tag.normalize_name()` everywhere, including in the API, never with ad hoc `.lower()` calls.
-- Hidden posts and comments are excluded from public list endpoints.
+- A post has at most 5 tags. Each tag name is at most 30 characters (after trimming).
+- `GET /api/posts/` supports `?type=question|article` and `?tag=<name>` (one tag, normalized). Pagination uses the global setting (20 per page). List items carry a 200-character excerpt; the detail endpoint carries the full body.
+- `post_type` cannot change after creation.
+- Only the author can edit or delete a post. Moderators and admins cannot edit other people's posts; their tool is hide/unhide (Task 2.4).
+- Delete rule: an author may permanently delete their own post only if no other user has commented on it. The author's own comments do not count. Comments from deleted users and hidden comments from other users do count. Otherwise the API returns 409 with a clear `{"detail": ...}` message. Editing stays allowed. Deleting a post deletes its comments and votes.
+- Hidden posts and comments are excluded from public list endpoints. A hidden post's detail returns 404 for everyone until Task 2.4 adds moderator access.
+- API author info is `{id, display_name, tier}` only. A deleted author appears as `{id: null, display_name: "Deleted user", tier: null}`, and a blank display name appears as "Farmer".
 
 ## 9. API conventions
 - REST under `/api/`, JSON only, plural nouns: `/api/listings/`, `/api/transactions/`, `/api/posts/`.
@@ -137,6 +143,7 @@ New accounts start `pending`. Pending users can browse and read only. Admin appr
 - Permissions via DRF permission classes, never ad hoc checks in views.
 - Consistent error shape: `{"detail": "message"}`.
 - Actions on a resource use `POST /api/transactions/{id}/confirm/`, `/cancel/`, `/dispute/`.
+- Use 409 for a valid request that current state blocks (for example, deleting a post other users have commented on).
 
 ## 10. Coding conventions
 - Python: PEP 8, type hints on services, docstrings on public functions.
