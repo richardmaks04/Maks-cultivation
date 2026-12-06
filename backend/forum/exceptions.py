@@ -11,3 +11,30 @@ class PostHasCommentsError(APIException):
         "You can edit it instead."
     )
     default_code = "post_has_comments"
+
+
+class CommentHasRepliesError(APIException):
+    """An author tried to delete a comment that other users have replied to."""
+
+    status_code = status.HTTP_409_CONFLICT
+    default_detail = (
+        "This comment has replies from other users, so it cannot be deleted. "
+        "You can edit it instead."
+    )
+    default_code = "comment_has_replies"
+
+
+class InvalidParentCommentError(APIException):
+    """The parent of a new reply is unknown, hidden, on another post, or a reply."""
+
+    status_code = status.HTTP_400_BAD_REQUEST
+    default_detail = "Parent comment not found on this post."
+    default_code = "invalid_parent_comment"
+
+
+class CannotUpvoteOwnPostError(APIException):
+    """A user tried to upvote their own post."""
+
+    status_code = status.HTTP_400_BAD_REQUEST
+    default_detail = "You cannot upvote your own post."
+    default_code = "cannot_upvote_own_post"

@@ -82,6 +82,7 @@ Admin-only endpoints to list pending farmers, approve, and reject (with reason).
 
 ## Phase 6: Harden and ship v1
 - [ ] Run through the security checklist in PROJECT.md
+- [ ] Write a `recount_upvotes` management command that recalculates `Post.upvotes` from the `Vote` rows (deleting a user deletes their votes but not the counter), and run it before launch
 - [ ] Write a manual test script covering the main user journey
 - [ ] Seed realistic demo data (farmers, listings, posts)
 - [ ] Deploy: backend (Render or Railway), frontend (Vercel), env vars set
