@@ -1,10 +1,11 @@
 from django.utils.text import Truncator
 from rest_framework import serializers
 
-from forum.models import Post, Tag
+from forum.models import Comment, Post, Tag
 
 MAX_TAGS_PER_POST = 5
 MAX_TAG_LENGTH = 30
+MAX_COMMENT_LENGTH = 2000
 EXCERPT_LENGTH = 200
 DELETED_USER_NAME = "Deleted user"
 DEFAULT_AUTHOR_NAME = "Farmer"
@@ -23,12 +24,21 @@ def author_summary(user) -> dict:
     }
 
 
+# --- Posts -------------------------------------------------------------------
+
+
 class PostListSerializer(serializers.ModelSerializer):
-    """Light representation for list pages: excerpt instead of full body."""
+    """Light representation for list pages: excerpt instead of full body.
+
+    comment_count and has_upvoted are queryset annotations added by the view
+    (see annotate_post_extras in views.py).
+    """
 
     author = serializers.SerializerMethodField()
     tags = serializers.SlugRelatedField(many=True, read_only=True, slug_field="name")
     excerpt = serializers.SerializerMethodField()
+    comment_count = serializers.IntegerField(read_only=True)
+    has_upvoted = serializers.BooleanField(read_only=True)
 
     class Meta:
         model = Post
@@ -40,6 +50,8 @@ class PostListSerializer(serializers.ModelSerializer):
             "author",
             "tags",
             "upvotes",
+            "comment_count",
+            "has_upvoted",
             "created_at",
         ]
         read_only_fields = fields
@@ -63,6 +75,8 @@ class PostDetailSerializer(PostListSerializer):
             "author",
             "tags",
             "upvotes",
+            "comment_count",
+            "has_upvoted",
             "created_at",
             "updated_at",
         ]
@@ -96,3 +110,60 @@ class PostWriteSerializer(serializers.ModelSerializer):
                 "post_type cannot be changed after creation."
             )
         return value
+
+
+# --- Comments ----------------------------------------------------------------
+
+
+class CommentSerializer(serializers.ModelSerializer):
+    """One comment or reply, without its replies."""
+
+    author = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Comment
+        fields = [
+            "id",
+            "post",
+            "parent",
+            "body",
+            "author",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = fields
+
+    def get_author(self, obj: Comment) -> dict:
+        return author_summary(obj.author)
+
+
+class CommentThreadSerializer(CommentSerializer):
+    """A top-level comment with its visible replies embedded.
+
+    The queryset must prefetch replies into ``visible_replies`` (see
+    PostCommentsView). If it does not, this fails loudly instead of quietly
+    leaking hidden replies.
+    """
+
+    replies = serializers.SerializerMethodField()
+
+    class Meta(CommentSerializer.Meta):
+        fields = CommentSerializer.Meta.fields + ["replies"]
+        read_only_fields = fields
+
+    def get_replies(self, obj: Comment) -> list:
+        return CommentSerializer(
+            obj.visible_replies, many=True, context=self.context
+        ).data
+
+
+class CommentBodySerializer(serializers.Serializer):
+    """Input for editing a comment. Only the body can change."""
+
+    body = serializers.CharField(max_length=MAX_COMMENT_LENGTH)
+
+
+class CommentCreateSerializer(CommentBodySerializer):
+    """Input for a new comment. ``parent`` makes it a reply."""
+
+    parent = serializers.IntegerField(required=False, allow_null=True)

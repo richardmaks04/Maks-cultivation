@@ -125,16 +125,21 @@ New accounts start `pending`. Pending users can browse and read only. Admin appr
 
 ### Forum rules
 - Deleting a user keeps their posts and comments (`author` becomes null; the UI shows "Deleted user"). Their votes are deleted.
-- `Post.upvotes` is a stored counter. The upvote toggle lives in `forum/services.py`, runs inside `transaction.atomic()`, creates or deletes the `Vote` row, and updates the counter with `F()` expressions, never read-modify-write.
-- Users cannot upvote their own posts (rejected with a 400).
-- Read endpoints (list and detail) are open to everyone, including guests and pending or rejected users. Write endpoints require an approved user: guests get 401, pending and rejected users get 403.
+- Read endpoints are open to everyone, including guests and pending or rejected users. Write endpoints require an approved user: guests get 401, pending and rejected users get 403.
 - Tag names are normalized with `Tag.normalize_name()` everywhere, including in the API, never with ad hoc `.lower()` calls.
 - A post has at most 5 tags. Each tag name is at most 30 characters (after trimming).
 - `GET /api/posts/` supports `?type=question|article` and `?tag=<name>` (one tag, normalized). Pagination uses the global setting (20 per page). List items carry a 200-character excerpt; the detail endpoint carries the full body.
+- Post list and detail also carry `comment_count` and `has_upvoted`. Both are queryset annotations (`Count` with a filter, and `Exists`), never per-row queries, and a test guards that the query count does not grow with the number of posts. `comment_count` counts only comments with `is_hidden=False` whose parent (if any) is also not hidden, so it matches what the comment list shows. `has_upvoted` is false for guests.
 - `post_type` cannot change after creation.
-- Only the author can edit or delete a post. Moderators and admins cannot edit other people's posts; their tool is hide/unhide (Task 2.4).
-- Delete rule: an author may permanently delete their own post only if no other user has commented on it. The author's own comments do not count. Comments from deleted users and hidden comments from other users do count. Otherwise the API returns 409 with a clear `{"detail": ...}` message. Editing stays allowed. Deleting a post deletes its comments and votes.
-- Hidden posts and comments are excluded from public list endpoints. A hidden post's detail returns 404 for everyone until Task 2.4 adds moderator access.
+- Only the author can edit or delete a post or a comment. Moderators and admins cannot edit other people's content, and a post's author cannot edit or delete other people's comments on it. Their tool is hide/unhide (Task 2.4).
+- Delete rule for posts: an author may permanently delete their own post only if no other user has commented on it. The author's own comments do not count. Comments from deleted users and hidden comments from other users do count. Otherwise the API returns 409 with a clear `{"detail": ...}` message. Editing stays allowed. Deleting a post deletes its comments and votes.
+- Comments: `GET /api/posts/{id}/comments/` returns the post's top-level comments (global pagination, oldest first), each with its replies embedded (oldest first, not paginated). `POST /api/posts/{id}/comments/` adds a comment, or a reply when `parent` is given. `PATCH` and `DELETE /api/comments/{id}/` edit and delete.
+- Replies are one level deep. `parent` must be a visible, top-level comment on the same post; otherwise 400. Replying to a reply returns 400 with its own message.
+- Comment bodies are trimmed, cannot be blank, and are at most 2,000 characters. Only the body can be edited; `post`, `parent` and `author` sent in an edit are ignored. `PUT` is not allowed.
+- Delete rule for comments: an author may delete their own comment only if no other user has replied to it. The author's own replies do not count. Replies from deleted users and hidden replies from other users do count. Otherwise the API returns 409. Deleting a comment deletes its replies.
+- Upvotes: `POST /api/posts/{id}/upvote/` toggles the current user's upvote and returns `{"upvoted": bool, "upvotes": int}`. The service in `forum/services.py` runs in `transaction.atomic()`, locks the post row, creates or deletes the `Vote`, and changes `Post.upvotes` with `F()` expressions. Users cannot upvote their own posts (400). Only approved users can upvote.
+- Known counter drift: deleting a user deletes their votes but does not decrement `Post.upvotes`, so the counter can end up higher than the number of `Vote` rows. This is accepted for now. A `recount_upvotes` management command (Phase 6 in BUILD_PLAN.md) will recalculate the counter from the `Vote` rows.
+- Hidden posts and comments are excluded from public lists. A hidden post's detail, comments and upvote return 404 for everyone until Task 2.4 adds moderator access. Likewise, a hidden comment, a reply under a hidden parent, and any comment on a hidden post return 404 on edit and delete.
 - API author info is `{id, display_name, tier}` only. A deleted author appears as `{id: null, display_name: "Deleted user", tier: null}`, and a blank display name appears as "Farmer".
 
 ## 9. API conventions
