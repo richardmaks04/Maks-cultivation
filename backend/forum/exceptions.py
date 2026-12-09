@@ -38,3 +38,34 @@ class CannotUpvoteOwnPostError(APIException):
     status_code = status.HTTP_400_BAD_REQUEST
     default_detail = "You cannot upvote your own post."
     default_code = "cannot_upvote_own_post"
+
+class PostAlreadyHiddenError(APIException):
+    """A moderator tried to hide a post that is already hidden."""
+
+    status_code = status.HTTP_409_CONFLICT
+    default_detail = "This post is already hidden."
+    default_code = "post_already_hidden"
+
+
+class PostNotHiddenError(APIException):
+    """A moderator tried to unhide a post that is not hidden."""
+
+    status_code = status.HTTP_409_CONFLICT
+    default_detail = "This post is not hidden."
+    default_code = "post_not_hidden"
+
+
+class CommentAlreadyHiddenError(APIException):
+    """A moderator tried to hide a comment that is already hidden."""
+
+    status_code = status.HTTP_409_CONFLICT
+    default_detail = "This comment is already hidden."
+    default_code = "comment_already_hidden"
+
+
+class CommentNotHiddenError(APIException):
+    """A moderator tried to unhide a comment that is not hidden."""
+
+    status_code = status.HTTP_409_CONFLICT
+    default_detail = "This comment is not hidden."
+    default_code = "comment_not_hidden"

@@ -2,12 +2,18 @@ from collections.abc import Iterable
 
 from django.db import transaction
 from django.db.models import F
+from django.http import Http404
+from django.utils import timezone
 
 from forum.exceptions import (
     CannotUpvoteOwnPostError,
+    CommentAlreadyHiddenError,
     CommentHasRepliesError,
+    CommentNotHiddenError,
     InvalidParentCommentError,
+    PostAlreadyHiddenError,
     PostHasCommentsError,
+    PostNotHiddenError,
 )
 from forum.models import Comment, Post, Tag, Vote
 
@@ -165,3 +171,74 @@ def toggle_upvote(*, post: Post, user) -> tuple[bool, int]:
 
     locked.refresh_from_db(fields=["upvotes"])
     return upvoted, locked.upvotes
+
+# --- Moderation --------------------------------------------------------------
+#
+# Hide and unhide are conditional updates: the UPDATE only matches a row that is
+# still in the expected state, and we check how many rows changed. Two moderators
+# acting at once cannot both succeed or overwrite each other's audit fields, and
+# an in-memory copy of the object is never trusted.
+
+
+def _mark_hidden(model, pk: int, moderator, reason: str) -> bool:
+    """Hide the row if it is currently visible. Returns whether it changed."""
+    changed = model.objects.filter(pk=pk, is_hidden=False).update(
+        is_hidden=True,
+        hidden_at=timezone.now(),
+        hidden_by=moderator,
+        hidden_reason=reason,
+    )
+    return changed == 1
+
+
+def _mark_visible(model, pk: int) -> bool:
+    """Unhide the row if it is currently hidden. Returns whether it changed."""
+    changed = model.objects.filter(pk=pk, is_hidden=True).update(
+        is_hidden=False,
+        hidden_at=None,
+        hidden_by=None,
+        hidden_reason="",
+    )
+    return changed == 1
+
+
+def _raise_unchanged(model, pk: int, state_error: type[Exception]) -> None:
+    """Explain why a conditional update changed nothing."""
+    if not model.objects.filter(pk=pk).exists():
+        raise Http404
+    raise state_error()
+
+
+def hide_post(*, post: Post, moderator, reason: str = "") -> Post:
+    """Hide ``post``. PostAlreadyHiddenError (409) if it is already hidden.
+
+    Raises Http404 if the post no longer exists. updated_at is not changed.
+    """
+    if not _mark_hidden(Post, post.pk, moderator, reason):
+        _raise_unchanged(Post, post.pk, PostAlreadyHiddenError)
+    post.refresh_from_db()
+    return post
+
+
+def unhide_post(*, post: Post) -> Post:
+    """Unhide ``post`` and clear its audit fields. PostNotHiddenError (409) if visible."""
+    if not _mark_visible(Post, post.pk):
+        _raise_unchanged(Post, post.pk, PostNotHiddenError)
+    post.refresh_from_db()
+    return post
+
+
+def hide_comment(*, comment: Comment, moderator, reason: str = "") -> Comment:
+    """Hide ``comment``. CommentAlreadyHiddenError (409) if it is already hidden."""
+    if not _mark_hidden(Comment, comment.pk, moderator, reason):
+        _raise_unchanged(Comment, comment.pk, CommentAlreadyHiddenError)
+    comment.refresh_from_db()
+    return comment
+
+
+def unhide_comment(*, comment: Comment) -> Comment:
+    """Unhide ``comment``. CommentNotHiddenError (409) if it is visible."""
+    if not _mark_visible(Comment, comment.pk):
+        _raise_unchanged(Comment, comment.pk, CommentNotHiddenError)
+    comment.refresh_from_db()
+    return comment

@@ -85,9 +85,9 @@ repo/
 
 **Review**: `transaction` (one per reviewer per transaction), `reviewer`, `reviewee`, `rating` (1 to 5), `comment`. Only allowed when the transaction is completed.
 
-**Post**: `author` (nullable, SET_NULL), `post_type` (question/article), `title`, `body`, `tags` (many-to-many), `upvotes` (stored counter), `is_hidden`, timestamps.
+**Post**: `author` (nullable, SET_NULL), `post_type` (question/article), `title`, `body`, `tags` (many-to-many), `upvotes` (stored counter), `is_hidden`, `hidden_at`, `hidden_by` (nullable, SET_NULL), `hidden_reason` (optional, max 200), timestamps. A CheckConstraint enforces: not hidden means `hidden_at`, `hidden_by` and `hidden_reason` are empty; hidden means `hidden_at` is set.
 
-**Comment**: `post`, `author` (nullable, SET_NULL), `body`, `parent` (optional, for replies), `is_hidden` (default false), timestamps.
+**Comment**: `post`, `author` (nullable, SET_NULL), `body`, `parent` (optional, for replies), `is_hidden` (default false), `hidden_at`, `hidden_by` (nullable, SET_NULL), `hidden_reason` (optional, max 200), timestamps. Same CheckConstraint as Post.
 
 **Tag**: `name` (unique, lowercase, normalized by `Tag.normalize_name`). **Vote**: `user`, `post`, unique together; deleted with its user or post (CASCADE).
 
@@ -139,7 +139,13 @@ New accounts start `pending`. Pending users can browse and read only. Admin appr
 - Delete rule for comments: an author may delete their own comment only if no other user has replied to it. The author's own replies do not count. Replies from deleted users and hidden replies from other users do count. Otherwise the API returns 409. Deleting a comment deletes its replies.
 - Upvotes: `POST /api/posts/{id}/upvote/` toggles the current user's upvote and returns `{"upvoted": bool, "upvotes": int}`. The service in `forum/services.py` runs in `transaction.atomic()`, locks the post row, creates or deletes the `Vote`, and changes `Post.upvotes` with `F()` expressions. Users cannot upvote their own posts (400). Only approved users can upvote.
 - Known counter drift: deleting a user deletes their votes but does not decrement `Post.upvotes`, so the counter can end up higher than the number of `Vote` rows. This is accepted for now. A `recount_upvotes` management command (Phase 6 in BUILD_PLAN.md) will recalculate the counter from the `Vote` rows.
-- Hidden posts and comments are excluded from public lists. A hidden post's detail, comments and upvote return 404 for everyone until Task 2.4 adds moderator access. Likewise, a hidden comment, a reply under a hidden parent, and any comment on a hidden post return 404 on edit and delete.
+- Hidden posts and comments are excluded from every public endpoint. A hidden post's detail, comments and upvote return 404 for everyone, including moderators and the author. Likewise, a hidden comment, a reply under a hidden parent, and any comment on a hidden post return 404 on edit and delete. Moderators see hidden content only through the moderation endpoints below.
+- Moderation (`adminpanel`, permission `IsModerator`: `is_staff` or `is_superuser`): `POST /api/admin/posts/{id}/hide/` and `/unhide/`, the same for `comments`, and `GET /api/admin/hidden-posts/` and `/api/admin/hidden-comments/`. The lists show hidden items only, most recently hidden first, paginated, with the full body, the audit fields and the hider's `{id, display_name, tier}`. A hidden comment also carries its post's id and title. Hide accepts an optional `reason` (trimmed, at most 200 characters). Moderators may hide any content, including their own, but still cannot edit or delete other people's content.
+- Hide and unhide are conditional updates in `forum/services.py` (filter on the current state, check the rows changed), so two moderators acting at once cannot overwrite each other's audit fields. Hiding something already hidden, or unhiding something not hidden, returns 409. Hiding does not change `updated_at`.
+- Audit fields: `hidden_at`, `hidden_by` (set to null if that user is deleted) and `hidden_reason`. Unhiding clears them. Past hides are not kept; a history log is v2 alongside dispute screens.
+- Hiding changes nothing else: upvotes, votes, comments and counters stay as they were, and unhiding restores everything. `comment_count` drops while a comment is hidden (and for replies under a hidden parent) and returns after unhide. Authors get no notification; notifications are v2.
+- In Django admin, `is_hidden` and the audit fields are read-only. Use the "Hide selected" and "Unhide selected" actions, which call the same services (no reason can be entered there).
+- Hidden articles do not count toward `articles_count` (to be implemented in Task 4.2).
 - API author info is `{id, display_name, tier}` only. A deleted author appears as `{id: null, display_name: "Deleted user", tier: null}`, and a blank display name appears as "Farmer".
 
 ## 9. API conventions
