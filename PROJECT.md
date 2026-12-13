@@ -34,6 +34,7 @@ A web platform for Nigerian farmers to trade goods, equipment and services, shar
 - Dispute resolution screens
 - Analytics dashboard
 - Notifications, image optimisation, payments
+- Moderator takedown of listings (hide with audit fields, like forum moderation)
 
 **Out of scope entirely:** payment processing, delivery logistics, mobile app.
 
@@ -61,7 +62,7 @@ repo/
   backend/
     manage.py
     config/            # settings, urls
-    accounts/          # User, Profile, approval, tiers
+    accounts/          # User, Profile, approval, tiers, summaries (user_summary)
     marketplace/       # Listing, Transaction, Review
     forum/             # Post, Comment, Tag, Vote
     adminpanel/        # moderation and analytics endpoints
@@ -79,7 +80,7 @@ repo/
 
 **Profile** (one-to-one with User): `display_name`, `location` (state/LGA), `bio`, `phone`, `approval_status` (pending/approved/rejected), `tier` (novice/intermediate/expert), `can_sell` (bool), denormalized stats: `completed_transactions`, `avg_rating`, `articles_count`.
 
-**Listing**: `owner`, `title`, `description`, `category` (goods/equipment/service), `price`, `price_unit`, `location`, `image`, `status` (active/sold/hidden), timestamps.
+**Listing**: `owner` (FK, CASCADE), `title` (max 120), `description` (max 2,000), `category` (goods/equipment/service), `price` (Decimal 12,2, greater than 0, enforced by a CheckConstraint), `price_unit` (kg, tonne, bag, basket, bunch, crate, piece, litre, hour, day, job), `location` (free text, max 100), `image` (optional), `status` (active/sold/hidden), timestamps.
 
 **Transaction**: `listing`, `buyer`, `seller`, `status` (agreed/completed/disputed/cancelled), `agreed_price`, `buyer_confirmed`, `seller_confirmed`, timestamps.
 
@@ -146,7 +147,18 @@ New accounts start `pending`. Pending users can browse and read only. Admin appr
 - Hiding changes nothing else: upvotes, votes, comments and counters stay as they were, and unhiding restores everything. `comment_count` drops while a comment is hidden (and for replies under a hidden parent) and returns after unhide. Authors get no notification; notifications are v2.
 - In Django admin, `is_hidden` and the audit fields are read-only. Use the "Hide selected" and "Unhide selected" actions, which call the same services (no reason can be entered there).
 - Hidden articles do not count toward `articles_count` (to be implemented in Task 4.2).
-- API author info is `{id, display_name, tier}` only. A deleted author appears as `{id: null, display_name: "Deleted user", tier: null}`, and a blank display name appears as "Farmer".
+- API author info is `{id, display_name, tier}` only. A deleted author appears as `{id: null, display_name: "Deleted user", tier: null}`, and a blank display name appears as "Farmer".Implemented once in accounts/summaries.user_summary; forum's author_summary is a thin wrapper.
+
+### Marketplace rules (Task 3.1)
+- `GET /api/listings/` and `GET /api/listings/{id}/` are open to everyone, including guests and pending or rejected users. The list shows `active` listings only. Detail shows `active` and `sold` listings. A `hidden` listing returns 404 for everyone except its owner.
+- `GET /api/listings/mine/` (any signed-in user) returns the caller's own listings in every status, paginated, newest first.
+- `POST /api/listings/` requires an approved user whose `profile.can_sell` is true. Otherwise: guests 401, pending or rejected 403, `can_sell` false 403 with a clear message. `create_listing` calls `assert_can_create_listing`, where Task 3.3 adds the tier limit.
+- `PATCH` and `DELETE /api/listings/{id}/` are for the owner only, who must still be approved. `PUT` is not allowed. Another user's visible listing returns 403, and another user's hidden listing returns 404.
+- The owner can set `status` to `active` or `hidden` only. `sold` is set by the transaction flow (Task 3.4), and a sold listing's status cannot be changed by the owner.
+- Title and description are trimmed and cannot be blank. The `owner` and `id` fields in a request body are ignored.
+- Images: JPEG, PNG or WebP, at most 2 MB and 25 megapixels. Each is re-encoded by `process_listing_image` (EXIF/metadata stripped, orientation applied) and stored under a random UUID filename. Replacing an image is supported. Removing one without deleting the listing is not. Old files are deleted via `transaction.on_commit` after replace or delete. Files live in local `MEDIA_ROOT` for now. Task 5.3 must downscale photos in the browser before upload.
+- Listing responses carry `owner` as `{id, display_name, tier}`, built by `accounts.summaries.user_summary`. Forum's `author_summary` wraps the same function.
+- Updates use `save(update_fields=...)` so a stale save cannot overwrite a status changed by a transaction.
 
 ## 9. API conventions
 - REST under `/api/`, JSON only, plural nouns: `/api/listings/`, `/api/transactions/`, `/api/posts/`.
@@ -155,6 +167,7 @@ New accounts start `pending`. Pending users can browse and read only. Admin appr
 - Consistent error shape: `{"detail": "message"}`.
 - Actions on a resource use `POST /api/transactions/{id}/confirm/`, `/cancel/`, `/dispute/`.
 - Use 409 for a valid request that current state blocks (for example, deleting a post other users have commented on).
+- Endpoints that accept an image use multipart/form-data; all others use JSON.
 
 ## 10. Coding conventions
 - Python: PEP 8, type hints on services, docstrings on public functions.
