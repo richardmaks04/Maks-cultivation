@@ -2,26 +2,21 @@ from django.utils.text import Truncator
 from rest_framework import serializers
 
 from forum.models import Comment, Post, Tag
+from accounts.summaries import (  # noqa: F401  (constants re-exported for existing imports)
+    DEFAULT_AUTHOR_NAME,
+    DELETED_USER_NAME,
+    user_summary,
+)
 
 MAX_TAGS_PER_POST = 5
 MAX_TAG_LENGTH = 30
 MAX_COMMENT_LENGTH = 2000
 EXCERPT_LENGTH = 200
-DELETED_USER_NAME = "Deleted user"
-DEFAULT_AUTHOR_NAME = "Farmer"
 
 
 def author_summary(user) -> dict:
-    """Public author info. Never includes email or phone."""
-    if user is None:
-        return {"id": None, "display_name": DELETED_USER_NAME, "tier": None}
-    profile = getattr(user, "profile", None)
-    return {
-        "id": user.id,
-        "display_name": (profile.display_name if profile else "")
-        or DEFAULT_AUTHOR_NAME,
-        "tier": profile.tier if profile else None,
-    }
+    """Public author info. Thin wrapper around accounts.summaries.user_summary."""
+    return user_summary(user)
 
 
 # --- Posts -------------------------------------------------------------------
