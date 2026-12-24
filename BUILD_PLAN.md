@@ -48,8 +48,8 @@ Admin-only endpoints to list pending farmers, approve, and reject (with reason).
 ## Phase 3: Marketplace
 **Task 3.1:** Listing model and CRUD API (owner-only edit, approved-only create)
 **Task 3.2:** Search and filters: keyword, category, location, price range
-**Task 3.3:** Listing limit by tier (3 / 10 / unlimited), enforced in a service
-**Task 3.4:** Transaction model and state machine in `services.py`, with one function per transition and tests for every allowed and forbidden transition
+**Task 3.3:** Listing limit by tier (3 / 10 / unlimited), enforced in a service. Add the check inside assert_can_create_listing in marketplace/services.py; the view stays unchanged.
+**Task 3.4:** Transaction model and state machine in `services.py`, with one function per transition and tests for every allowed and forbidden transition.Transaction.listing uses on_delete=PROTECT.
 **Task 3.5:** Transaction endpoints: create, confirm, cancel, dispute, admin resolve
 **Task 3.6:** Review model and endpoint, only on completed transactions, one per reviewer
 
@@ -70,7 +70,7 @@ Admin-only endpoints to list pending farmers, approve, and reject (with reason).
 ## Phase 5: Frontend
 **Task 5.1:** Vite + React setup, router, axios client with JWT handling, layout and nav
 **Task 5.2:** Register, login, logout, protected routes, "pending approval" screen
-**Task 5.3:** Marketplace pages: listing grid with search and filters, listing detail, create/edit form
+**Task 5.3:** Marketplace pages: listing grid with search and filters, listing detail, create/edit form. Downscale photos in the browser (for example, max 1600 px JPEG) so uploads stay under 2 MB.
 **Task 5.4:** Transaction UI: start, confirm, cancel, dispute, history list, review form
 **Task 5.5:** Forum pages: list, thread, create post, comments, upvote
 **Task 5.6:** Profile page: tier badge, stats, listings, posts, reviews
@@ -94,6 +94,7 @@ Admin-only endpoints to list pending farmers, approve, and reject (with reason).
 **7.1 Chat:** Supabase `messages` table, Django endpoint that issues the Supabase-signed JWT, RLS policies so users read only their own conversations, React chat UI with Realtime subscription
 **7.2 Disputes:** admin dispute screens with notes and resolution history
 **7.3 Analytics:** dashboard endpoint (users, listings, completed transactions per week) and charts
+**7.4 Listing moderation:** moderator hide/unhide of listings with hidden_at, hidden_by and hidden_reason audit fields, mirroring the forum.
 
 ---
 
