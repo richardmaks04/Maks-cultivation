@@ -24,7 +24,8 @@ class ListingListCreateView(generics.ListCreateAPIView):
         return [permissions.AllowAny()]
 
     def get_queryset(self):
-        return _listings().filter(status=Listing.Status.ACTIVE)
+        active = _listings().filter(status=Listing.Status.ACTIVE)
+        return services.apply_listing_filters(active, self.request.query_params)
 
     def perform_create(self, serializer):
         serializer.instance = services.create_listing(

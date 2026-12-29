@@ -5,10 +5,12 @@ from typing import Any
 
 from django.core.files.base import ContentFile
 from django.db import transaction
+from django.db.models import Q, QuerySet  # new
 from PIL import Image, ImageOps, UnidentifiedImageError
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from .models import Listing
+from .serializers import ListingFilterSerializer  # new
 
 MAX_IMAGE_BYTES = 2 * 1024 * 1024
 MAX_IMAGE_PIXELS = 25_000_000
@@ -144,3 +146,30 @@ def delete_listing(listing: Listing) -> None:
         listing.delete()
         if name:
             transaction.on_commit(lambda: storage.delete(name))
+
+
+
+def apply_listing_filters(queryset: QuerySet, params) -> QuerySet:
+    """Narrow a listing queryset using query parameters. Blank values are ignored."""
+    data = {key: value.strip() for key, value in params.items() if value.strip()}
+    serializer = ListingFilterSerializer(data=data)
+    if not serializer.is_valid():
+        field, messages = next(iter(serializer.errors.items()))
+        prefix = "" if field == "non_field_errors" else f"{field}: "
+        raise ValidationError({"detail": f"{prefix}{messages[0]}"})
+
+    filters = serializer.validated_data
+    for word in filters.get("q", "").split():
+        queryset = queryset.filter(
+            Q(title__icontains=word) | Q(description__icontains=word)
+        )
+    lookups = {
+        "category": "category",
+        "location": "location__icontains",
+        "min_price": "price__gte",
+        "max_price": "price__lte",
+    }
+    for name, lookup in lookups.items():
+        if name in filters:
+            queryset = queryset.filter(**{lookup: filters[name]})
+    return queryset

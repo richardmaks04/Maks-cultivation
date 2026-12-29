@@ -148,6 +148,7 @@ New accounts start `pending`. Pending users can browse and read only. Admin appr
 - In Django admin, `is_hidden` and the audit fields are read-only. Use the "Hide selected" and "Unhide selected" actions, which call the same services (no reason can be entered there).
 - Hidden articles do not count toward `articles_count` (to be implemented in Task 4.2).
 - API author info is `{id, display_name, tier}` only. A deleted author appears as `{id: null, display_name: "Deleted user", tier: null}`, and a blank display name appears as "Farmer".Implemented once in accounts/summaries.user_summary; forum's author_summary is a thin wrapper.
+
 ### Marketplace rules (Task 3.1)
 - `GET /api/listings/` and `GET /api/listings/{id}/` are open to everyone, including guests and pending or rejected users. The list shows `active` listings only. Detail shows `active` and `sold` listings. A `hidden` listing returns 404 for everyone except its owner.
 - `GET /api/listings/mine/` (any signed-in user) returns the caller's own listings in every status, paginated, newest first.
@@ -158,6 +159,7 @@ New accounts start `pending`. Pending users can browse and read only. Admin appr
 - Images: JPEG, PNG or WebP, at most 2 MB and 25 megapixels. Each is re-encoded by `process_listing_image` (EXIF/metadata stripped, orientation applied) and stored under a random UUID filename. Replacing an image is supported. Removing one without deleting the listing is not. Old files are deleted via `transaction.on_commit` after replace or delete. Files live in local `MEDIA_ROOT` for now. Task 5.3 must downscale photos in the browser before upload.
 - Listing responses carry `owner` as `{id, display_name, tier}`, built by `accounts.summaries.user_summary`. Forum's `author_summary` wraps the same function.
 - Updates use `save(update_fields=...)` so a stale save cannot overwrite a status changed by a transaction.
+- `GET /api/listings/` accepts `q`, `category`, `location`, `min_price` and `max_price`, combined with AND. Blank values and unknown parameters are ignored. Every word in `q` (max 100 characters) must appear in the title or description. `location` is a partial match; both are case-insensitive. Prices are inclusive, compare the raw price (ignoring `price_unit`) and follow the digit limits of `Listing.price`. Invalid input returns 400. `mine/` is not filtered.
 
 ## 9. API conventions
 - REST under `/api/`, JSON only, plural nouns: `/api/listings/`, `/api/transactions/`, `/api/posts/`.
@@ -167,6 +169,7 @@ New accounts start `pending`. Pending users can browse and read only. Admin appr
 - Actions on a resource use `POST /api/transactions/{id}/confirm/`, `/cancel/`, `/dispute/`.
 - Use 409 for a valid request that current state blocks (for example, deleting a post other users have commented on).
 - Endpoints that accept an image use multipart/form-data; all others use JSON.
+- List filters are query parameters; invalid values return 400 `{"detail": "..."}`.
 
 ## 10. Coding conventions
 - Python: PEP 8, type hints on services, docstrings on public functions.
