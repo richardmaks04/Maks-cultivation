@@ -35,3 +35,21 @@ class ListingSerializer(serializers.ModelSerializer):
                 "A listing becomes 'sold' when a transaction completes."
             )
         return value
+class ListingFilterSerializer(serializers.Serializer):
+    """Validates the query parameters of the public listing list."""
+
+    q = serializers.CharField(required=False, max_length=100)
+    category = serializers.ChoiceField(required=False, choices=Listing.Category.choices)
+    location = serializers.CharField(required=False, max_length=100)
+    min_price = serializers.DecimalField(
+        required=False, max_digits=12, decimal_places=2, min_value=Decimal("0")
+    )
+    max_price = serializers.DecimalField(
+        required=False, max_digits=12, decimal_places=2, min_value=Decimal("0")
+    )
+
+    def validate(self, attrs):
+        low, high = attrs.get("min_price"), attrs.get("max_price")
+        if low is not None and high is not None and low > high:
+            raise serializers.ValidationError("min_price cannot be greater than max_price.")
+        return attrs
