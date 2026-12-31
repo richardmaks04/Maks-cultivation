@@ -41,7 +41,8 @@ def annotate_post_extras(queryset, user):
     return queryset.annotate(
         comment_count=Count("comments", filter=visible_comment, distinct=True),
         has_upvoted=has_upvoted,
-    )
+    ).order_by("-created_at", "-id")
+    
 
 
 class PostViewSet(viewsets.ModelViewSet):

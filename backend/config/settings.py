@@ -174,6 +174,8 @@ CORS_ALLOWED_ORIGINS = [
 
 # Run tests on a throwaway local database, never on Supabase
 if "test" in sys.argv:
+    # Fast, insecure hashing for tests only
+    PASSWORD_HASHERS = ["django.contrib.auth.hashers.MD5PasswordHasher"]
     DATABASES = {
         "default": {
             "ENGINE": "django.db.backends.sqlite3",
