@@ -82,9 +82,10 @@ repo/
 
 **Listing**: `owner` (FK, CASCADE), `title` (max 120), `description` (max 2,000), `category` (goods/equipment/service), `price` (Decimal 12,2, greater than 0, enforced by a CheckConstraint), `price_unit` (kg, tonne, bag, basket, bunch, crate, piece, litre, hour, day, job), `location` (free text, max 100), `image` (optional), `status` (active/sold/hidden), timestamps.
 
-**Transaction**: `listing`, `buyer`, `seller`, `status` (agreed/completed/disputed/cancelled), `agreed_price`, `buyer_confirmed`, `seller_confirmed`, timestamps.
 
-**Review**: `transaction` (one per reviewer per transaction), `reviewer`, `reviewee`, `rating` (1 to 5), `comment`. Only allowed when the transaction is completed.
+**Review**: `transaction` (one per reviewer per transaction), `reviewer`, `reviewee`, `rating` (1 to 5), `comment`. Only allowed when the transaction is completed. **Transaction**: `listing` (PROTECT), `buyer` and `seller` (PROTECT), `status` (agreed/completed/disputed/cancelled), `agreed_price` (total for the deal), `buyer_confirmed`, `seller_confirmed`, timestamps. Users with transaction history are deactivated, not deleted.
+
+Review: `reviewer` and `reviewee` will also use PROTECT (Task 3.6).
 
 **Post**: `author` (nullable, SET_NULL), `post_type` (question/article), `title`, `body`, `tags` (many-to-many), `upvotes` (stored counter), `is_hidden`, `hidden_at`, `hidden_by` (nullable, SET_NULL), `hidden_reason` (optional, max 200), timestamps. A CheckConstraint enforces: not hidden means `hidden_at`, `hidden_by` and `hidden_reason` are empty; hidden means `hidden_at` is set.
 
@@ -111,6 +112,15 @@ disputed -> cancelled (admin only)
 - Only approved users can start a transaction.
 - Entering `completed` triggers a stats update for both users.
 - Implement transitions in `marketplace/services.py` as one function per transition.
+
+- The buyer starts a transaction and enters the total price. The seller has not consented at that point and can cancel.
+- The buyer must be approved and the seller approved with `can_sell`. Another user's hidden listing returns 404, a sold one 409, your own 400.
+- Goods allow one open (agreed or disputed) transaction per listing; equipment and services one per buyer. Blocked starts return 409.
+- Escape hatch: the seller can cancel an agreed deal to free a goods listing. A disputed deal needs an admin.
+- The second confirmation completes the deal. A repeat confirm returns 400.
+- Completion marks goods `sold`; equipment and services stay `active`.
+- Only staff or superusers who are not a party can resolve a dispute.
+- A listing with any transaction cannot be deleted (409); hide it.
 
 ### Tiers (public, configurable)
 | Tier | Completed transactions | Avg rating | Articles |
@@ -171,6 +181,7 @@ New accounts start `pending`. Pending users can browse and read only. Admin appr
 - Use 409 for a valid request that current state blocks (for example, deleting a post other users have commented on).
 - Endpoints that accept an image use multipart/form-data; all others use JSON.
 - List filters are query parameters; invalid values return 400 `{"detail": "..."}`.
+- Exception to the 409 rule: illegal transaction transitions, including a repeat confirm, return 400.
 
 ## 10. Coding conventions
 - Python: PEP 8, type hints on services, docstrings on public functions.

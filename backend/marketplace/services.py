@@ -1,20 +1,27 @@
 """Business logic for listings. Views call these; they never touch files or rules directly."""
 import io
 import uuid
+from decimal import Decimal
 from typing import Any
 
 from django.core.files.base import ContentFile
-from django.db import transaction
-from django.db.models import Q, QuerySet  # new
+from django.db import IntegrityError, transaction
+from django.db.models import ProtectedError, Q, QuerySet
+from django.utils import timezone
 from PIL import Image, ImageOps, UnidentifiedImageError
-from rest_framework.exceptions import PermissionDenied, ValidationError
-
-from .models import Listing
-from .serializers import ListingFilterSerializer  # new
+from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
 
 from accounts.models import Profile
 
-from .exceptions import ListingLimitReachedError
+from .exceptions import (
+    InvalidTransitionError,
+    ListingHasTransactionsError,
+    ListingLimitReachedError,
+    OwnListingError,
+    TransactionBlockedError,
+)
+from .models import OPEN_TRANSACTION_STATUSES, Listing, Transaction
+from .serializers import ListingFilterSerializer
 
 MAX_IMAGE_BYTES = 2 * 1024 * 1024
 MAX_IMAGE_PIXELS = 25_000_000
@@ -154,19 +161,24 @@ def update_listing(*, listing: Listing, data: dict[str, Any]) -> Listing:
     new_name = None
     try:
         with transaction.atomic():
-            if new_status == Listing.Status.ACTIVE:
-                profile = _lock_profile(listing.owner)
-                # Ask the database: the in-memory status may be stale.
-                already_active = Listing.objects.filter(
-                    pk=listing.pk, status=Listing.Status.ACTIVE
-                ).exists()
-                if not already_active:
+            if new_status is not None:
+                activating = new_status == Listing.Status.ACTIVE
+                profile = _lock_profile(listing.owner) if activating else None
+                # Lock and re-read: a transaction may have sold it meanwhile.
+                current = (
+                    Listing.objects.select_for_update()
+                    .values_list("status", flat=True)
+                    .get(pk=listing.pk)
+                )
+                if current == Listing.Status.SOLD:
+                    raise ValidationError(
+                        {"status": ["The status of a sold listing cannot be changed."]}
+                    )
+                if activating and current != Listing.Status.ACTIVE:
                     _assert_under_listing_limit(profile)
             for field, value in fields.items():
                 setattr(listing, field, value)
-            for field, value in fields.items():
-                setattr(listing, field, value)
-            update_fields = [*fields.keys(), "updated_at"]
+            update_fields = [*fields.keys(), "updated_at"]        
             if processed:
                 listing.image.save(processed.name, processed, save=False)
                 new_name = listing.image.name
@@ -184,13 +196,23 @@ def update_listing(*, listing: Listing, data: dict[str, Any]) -> Listing:
 
 
 def delete_listing(listing: Listing) -> None:
-    """Delete a listing and, after commit, its image file."""
+    """Delete a listing and, after commit, its image file.
+
+    Refused (409) if it has any transaction, whatever its status.
+    """
     storage = listing.image.storage
     name = listing.image.name if listing.image else None
-    with transaction.atomic():
-        listing.delete()
-        if name:
-            transaction.on_commit(lambda: storage.delete(name))
+    try:
+        with transaction.atomic():
+            # Makes a transaction being started right now wait for us.
+            Listing.objects.select_for_update().filter(pk=listing.pk).first()
+            if listing.transactions.exists():
+                raise ListingHasTransactionsError()
+            listing.delete()
+            if name:
+                transaction.on_commit(lambda: storage.delete(name))
+    except ProtectedError:
+        raise ListingHasTransactionsError()
 
 
 
@@ -218,3 +240,153 @@ def apply_listing_filters(queryset: QuerySet, params) -> QuerySet:
         if name in filters:
             queryset = queryset.filter(**{lookup: filters[name]})
     return queryset
+
+# --- Transactions ------------------------------------------------------------
+#
+# A goods listing allows one open deal. If a buyer goes quiet, the seller can
+# cancel an "agreed" deal to free the listing. A "disputed" one needs an admin.
+
+
+@transaction.atomic
+def start_transaction(*, listing: Listing, buyer, agreed_price: Decimal) -> Transaction:
+    """Start an agreed deal. agreed_price is the total for the whole deal."""
+    if not Profile.objects.filter(
+        user=buyer, approval_status=Profile.ApprovalStatus.APPROVED
+    ).exists():
+        raise PermissionDenied("Your account is awaiting approval.")
+    if not agreed_price.is_finite() or agreed_price <= 0:
+        raise ValidationError({"agreed_price": ["Price must be greater than 0."]})
+
+    # The lock makes competing buyers of one listing take turns.
+    locked = Listing.objects.select_for_update().filter(pk=listing.pk).first()
+    if locked is None or (
+        locked.status == Listing.Status.HIDDEN and locked.owner_id != buyer.pk
+    ):
+        raise NotFound("Listing not found.")
+    if locked.owner_id == buyer.pk:
+        raise OwnListingError()
+    if locked.status == Listing.Status.SOLD:
+        raise TransactionBlockedError("This listing has already been sold.")
+    if not Profile.objects.filter(
+        user_id=locked.owner_id,
+        approval_status=Profile.ApprovalStatus.APPROVED,
+        can_sell=True,
+    ).exists():
+        raise TransactionBlockedError("This seller cannot take new transactions.")
+
+    open_deals = Transaction.objects.filter(
+        listing=locked, status__in=OPEN_TRANSACTION_STATUSES
+    )
+    if locked.category != Listing.Category.GOODS:
+        open_deals = open_deals.filter(buyer=buyer)
+    if open_deals.exists():
+        raise TransactionBlockedError("There is already an open transaction.")
+
+    try:
+        with transaction.atomic():
+            return Transaction.objects.create(
+                listing=locked,
+                buyer=buyer,
+                seller_id=locked.owner_id,
+                agreed_price=agreed_price,
+            )
+    except IntegrityError:
+        raise TransactionBlockedError("There is already an open transaction.")
+
+
+def _assert_party(deal: Transaction, user) -> None:
+    if user.pk not in (deal.buyer_id, deal.seller_id):
+        raise PermissionDenied("You are not part of this transaction.")
+
+
+def _assert_resolver(deal: Transaction, moderator) -> None:
+    if not (moderator.is_staff or moderator.is_superuser):
+        raise PermissionDenied("Only an admin can resolve a dispute.")
+    if moderator.pk in (deal.buyer_id, deal.seller_id):
+        raise PermissionDenied("You cannot resolve your own transaction.")
+
+
+def _move(deal: Transaction, *, from_status: str, to_status: str) -> None:
+    """Change status only if the row is still in from_status."""
+    changed = Transaction.objects.filter(pk=deal.pk, status=from_status).update(
+        status=to_status, updated_at=timezone.now()
+    )
+    if not changed:
+        raise InvalidTransitionError()
+
+
+def notify_transaction_completed(transaction_id: int) -> None:
+    """Extension point for Task 4.3, called after commit. Does nothing yet."""
+
+
+def _handle_completion(deal: Transaction) -> None:
+    """Runs inside the transaction that completed the deal."""
+    Listing.objects.filter(
+        pk=deal.listing_id, category=Listing.Category.GOODS
+    ).update(status=Listing.Status.SOLD, updated_at=timezone.now())
+    transaction.on_commit(lambda: notify_transaction_completed(deal.pk))
+
+
+@transaction.atomic
+def confirm_transaction(*, deal: Transaction, user) -> Transaction:
+    """Record one party's confirmation. The second one completes the deal."""
+    _assert_party(deal, user)
+    flag = "buyer_confirmed" if user.pk == deal.buyer_id else "seller_confirmed"
+    changed = Transaction.objects.filter(
+        pk=deal.pk, status=Transaction.Status.AGREED, **{flag: False}
+    ).update(**{flag: True, "updated_at": timezone.now()})
+    if not changed:
+        raise InvalidTransitionError(
+            "You have already confirmed, or this transaction is no longer open."
+        )
+    completed = Transaction.objects.filter(
+        pk=deal.pk,
+        status=Transaction.Status.AGREED,
+        buyer_confirmed=True,
+        seller_confirmed=True,
+    ).update(status=Transaction.Status.COMPLETED, updated_at=timezone.now())
+    if completed:
+        _handle_completion(deal)
+    deal.refresh_from_db()
+    return deal
+
+
+@transaction.atomic
+def cancel_transaction(*, deal: Transaction, user) -> Transaction:
+    """Either party cancels an agreed deal."""
+    _assert_party(deal, user)
+    _move(deal, from_status=Transaction.Status.AGREED,
+          to_status=Transaction.Status.CANCELLED)
+    deal.refresh_from_db()
+    return deal
+
+
+@transaction.atomic
+def dispute_transaction(*, deal: Transaction, user) -> Transaction:
+    """Either party disputes an agreed deal."""
+    _assert_party(deal, user)
+    _move(deal, from_status=Transaction.Status.AGREED,
+          to_status=Transaction.Status.DISPUTED)
+    deal.refresh_from_db()
+    return deal
+
+
+@transaction.atomic
+def resolve_as_completed(*, deal: Transaction, moderator) -> Transaction:
+    """An admin settles a dispute as completed."""
+    _assert_resolver(deal, moderator)
+    _move(deal, from_status=Transaction.Status.DISPUTED,
+          to_status=Transaction.Status.COMPLETED)
+    _handle_completion(deal)
+    deal.refresh_from_db()
+    return deal
+
+
+@transaction.atomic
+def resolve_as_cancelled(*, deal: Transaction, moderator) -> Transaction:
+    """An admin settles a dispute as cancelled."""
+    _assert_resolver(deal, moderator)
+    _move(deal, from_status=Transaction.Status.DISPUTED,
+          to_status=Transaction.Status.CANCELLED)
+    deal.refresh_from_db()
+    return deal
