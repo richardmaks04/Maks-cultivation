@@ -60,3 +60,56 @@ class Listing(models.Model):
 
     def __str__(self):
         return self.title
+
+OPEN_TRANSACTION_STATUSES = ("agreed", "disputed")
+
+
+class Transaction(models.Model):
+    """A deal on a listing. Status changes only through marketplace/services.py."""
+
+    class Status(models.TextChoices):
+        AGREED = "agreed", "Agreed"
+        COMPLETED = "completed", "Completed"
+        DISPUTED = "disputed", "Disputed"
+        CANCELLED = "cancelled", "Cancelled"
+
+    listing = models.ForeignKey(
+        Listing, on_delete=models.PROTECT, related_name="transactions"
+    )
+    buyer = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="purchases"
+    )
+    seller = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="sales"
+    )
+    status = models.CharField(
+        max_length=10, choices=Status.choices, default=Status.AGREED
+    )
+    agreed_price = models.DecimalField(
+        max_digits=12, decimal_places=2, validators=[MinValueValidator(Decimal("0.01"))]
+    )
+    buyer_confirmed = models.BooleanField(default=False)
+    seller_confirmed = models.BooleanField(default=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-created_at", "-id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["listing", "buyer"],
+                condition=models.Q(status__in=OPEN_TRANSACTION_STATUSES),
+                name="unique_open_transaction_per_buyer",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(agreed_price__gt=0),
+                name="transaction_price_positive",
+            ),
+            models.CheckConstraint(
+                condition=~models.Q(buyer=models.F("seller")),
+                name="transaction_buyer_not_seller",
+            ),
+        ]
+
+    def __str__(self):
+        return f"Transaction {self.pk} on listing {self.listing_id} ({self.status})"
