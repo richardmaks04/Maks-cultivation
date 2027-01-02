@@ -12,6 +12,10 @@ from rest_framework.exceptions import PermissionDenied, ValidationError
 from .models import Listing
 from .serializers import ListingFilterSerializer  # new
 
+from accounts.models import Profile
+
+from .exceptions import ListingLimitReachedError
+
 MAX_IMAGE_BYTES = 2 * 1024 * 1024
 MAX_IMAGE_PIXELS = 25_000_000
 ALLOWED_IMAGE_FORMATS = {"JPEG": "jpg", "PNG": "png", "WEBP": "webp"}
@@ -19,6 +23,12 @@ _SAVE_OPTIONS = {
     "JPEG": {"quality": 85, "optimize": True},
     "PNG": {"optimize": True},
     "WEBP": {"quality": 85},
+}
+# Maximum active listings per tier. None means unlimited.
+LISTING_LIMITS: dict[str, int | None] = {
+    Profile.Tier.NOVICE: 3,
+    Profile.Tier.INTERMEDIATE: 10,
+    Profile.Tier.EXPERT: None,
 }
 
 
@@ -66,29 +76,54 @@ def process_listing_image(upload) -> ContentFile:
     return ContentFile(buffer.getvalue(), name=f"{uuid.uuid4().hex}.{extension}")
 
 
-def assert_can_create_listing(owner) -> None:
-    """Raise if this user may not create another listing.
+def _lock_profile(owner) -> Profile:
+    """Lock the owner's profile so their limit checks run one at a time.
 
-    Task 3.3 adds the tier limit here, so the view does not change.
+    Must be called inside a transaction.
     """
-    if not owner.profile.can_sell:
+    return Profile.objects.select_for_update().get(user=owner)
+
+
+def _assert_under_listing_limit(profile: Profile) -> None:
+    """Raise if the owner has no room for one more active listing."""
+    limit = LISTING_LIMITS[profile.tier]
+    if limit is None:
+        return
+    active = Listing.objects.filter(
+        owner_id=profile.user_id, status=Listing.Status.ACTIVE
+    ).count()
+    if active >= limit:
+        raise ListingLimitReachedError(
+            f"Your tier allows {limit} active listings. "
+            "Hide one before adding or activating another."
+        )
+
+
+def assert_can_create_listing(owner, status: str = Listing.Status.ACTIVE) -> None:
+    """Raise if this user may not create a listing with this status.
+
+    Must be called inside a transaction.
+    """
+    profile = _lock_profile(owner)
+    if not profile.can_sell:
         raise PermissionDenied(
             "Your account is not allowed to create listings. Please contact an admin."
         )
+    if status == Listing.Status.ACTIVE:
+        _assert_under_listing_limit(profile)
 
 
 def create_listing(*, owner, data: dict[str, Any]) -> Listing:
     """Create a listing (with an optional image) for an approved user."""
-    assert_can_create_listing(owner)
     fields = dict(data)
     upload = fields.pop("image", None)
-    processed = process_listing_image(upload) if upload else None
-
-    listing = Listing(owner=owner, **fields)
     stored_name = None
+    listing = Listing(owner=owner, **fields)
     try:
         with transaction.atomic():
-            if processed:
+            assert_can_create_listing(owner, listing.status)
+            if upload:
+                processed = process_listing_image(upload)
                 listing.image.save(processed.name, processed, save=False)
                 stored_name = listing.image.name
             listing.save()
@@ -119,6 +154,16 @@ def update_listing(*, listing: Listing, data: dict[str, Any]) -> Listing:
     new_name = None
     try:
         with transaction.atomic():
+            if new_status == Listing.Status.ACTIVE:
+                profile = _lock_profile(listing.owner)
+                # Ask the database: the in-memory status may be stale.
+                already_active = Listing.objects.filter(
+                    pk=listing.pk, status=Listing.Status.ACTIVE
+                ).exists()
+                if not already_active:
+                    _assert_under_listing_limit(profile)
+            for field, value in fields.items():
+                setattr(listing, field, value)
             for field, value in fields.items():
                 setattr(listing, field, value)
             update_fields = [*fields.keys(), "updated_at"]

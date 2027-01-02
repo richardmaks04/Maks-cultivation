@@ -160,6 +160,7 @@ New accounts start `pending`. Pending users can browse and read only. Admin appr
 - Listing responses carry `owner` as `{id, display_name, tier}`, built by `accounts.summaries.user_summary`. Forum's `author_summary` wraps the same function.
 - Updates use `save(update_fields=...)` so a stale save cannot overwrite a status changed by a transaction.
 - `GET /api/listings/` accepts `q`, `category`, `location`, `min_price` and `max_price`, combined with AND. Blank values and unknown parameters are ignored. Every word in `q` (max 100 characters) must appear in the title or description. `location` is a partial match; both are case-insensitive. Prices are inclusive, compare the raw price (ignoring `price_unit`) and follow the digit limits of `Listing.price`. Invalid input returns 400. `mine/` is not filtered.
+- Tier limits count `active` listings only: Novice 3, Intermediate 10, Expert unlimited. Creating an active listing or reactivating a hidden one over the limit returns 409. Hidden listings can always be created (subject to `can_sell`). Owners already over the limit keep their listings and can edit them. Django admin is not limited.
 
 ## 9. API conventions
 - REST under `/api/`, JSON only, plural nouns: `/api/listings/`, `/api/transactions/`, `/api/posts/`.
